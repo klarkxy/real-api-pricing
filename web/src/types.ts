@@ -3,6 +3,9 @@ import type { Lock } from "./domain";
 export type Lang = "en" | "zh";
 export type View = "pareto" | "price" | "allowance" | "table" | "method";
 export interface Point {
+  /** Local relay scenario. Rate is normalized to all tokens, including output. */
+  relayCacheRate?: number;
+  budgetUsd?: number;
   id: string;
   plan_id: string;
   plan: string;

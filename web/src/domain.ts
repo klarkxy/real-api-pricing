@@ -549,7 +549,7 @@ export function serialize(s: State): string {
   for (const id of s.compare) p.append("cmp", id);
   for (const id of s.cards) p.append("card", id);
   for (const id of s.picked) p.append("pick", id);
-  if (s.cacheRate !== null) p.set("cache", String(Math.round(s.cacheRate * 1000) / 10));
+  if (s.cacheRate !== null) p.set("cache", String(Math.round(s.cacheRate * 10000) / 100));
   if (s.query) p.set("q", s.query);
   if (s.find) p.set("find", s.find);
   if (s.lock) p.set("lock", serializeLock(s.lock));
@@ -648,8 +648,8 @@ export function restore(
   const cacheParam = params.get("cache");
   if (cacheParam !== null) {
     const n = Number(cacheParam);
-    if (cacheParam !== "" && Number.isFinite(n) && n >= 0 && n <= 99) {
-      state.cacheRate = Math.round(n * 10) / 1000;
+    if (cacheParam !== "" && Number.isFinite(n) && n >= 0 && n <= 99.5) {
+      state.cacheRate = Math.round(n * 100) / 10000;
     } else {
       warning = true;
     }
@@ -861,19 +861,24 @@ export function applyCacheRate(
   data: SiteData,
   cacheRate: number | null,
 ): { data: SiteData; adjustedCount: number; totalCount: number } {
-  if (cacheRate === null) {
+  if (cacheRate === null && !data.points.some((p) => p.relayCacheRate !== undefined)) {
     return { data, adjustedCount: 0, totalCount: data.points.length };
   }
   let adjustedCount = 0;
   const points = data.points.map((p) => {
-    const factor = cacheScaleFactor(p, data.conventions, cacheRate);
+    const rate = p.relayCacheRate ?? cacheRate;
+    if (rate === null) return p;
+    const factor = cacheScaleFactor(p, data.conventions, rate);
     if (factor === null) return p;
-    adjustedCount++;
+    if (p.relayCacheRate === undefined) adjustedCount++;
     const base = baseTokenMix(p, data.conventions);
     const customBlend =
-      p.list_blended_usd_per_mtok === null || !base
+      (p.list_blended_usd_per_mtok === null && !p.id.startsWith("custom::")) || !base
         ? null
-        : customBlendedUsdPerMtok(p, data.conventions, cacheRate, base.output);
+        : customBlendedUsdPerMtok(p, data.conventions, rate, base.output);
+    // Local quotes use the actual three prices. Avoid scaling an already rounded price.
+    if (p.id.startsWith("custom::") && customBlend !== null)
+      return { ...p, real_usd_per_mtok: Number(customBlend.toPrecision(6)) };
     const nextListBlended =
       p.list_blended_usd_per_mtok === null || customBlend === null
         ? p.list_blended_usd_per_mtok

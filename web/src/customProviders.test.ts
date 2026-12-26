@@ -1,8 +1,12 @@
+import { applyCacheRate, defaultState, restore, serialize } from "./domain";
 import test from "node:test";
 import assert from "node:assert/strict";
 import type { Configuration, Mapping, Point, SiteData } from "./types";
 import {
   mergeCustomProviders,
+  copyCustomProvider,
+  estimateTokens,
+  relayRate,
   parseCustomProviders,
   exportCustomProviders,
   realPriceUsd,
@@ -259,8 +263,7 @@ test("duplicate model slugs within one provider are rejected", () => {
   );
 });
 
-test("copy creates an isolated unsaved provider with a new identity and date", async () => {
-  const { copyCustomProvider } = await import("./customProviders");
+test("copy creates an isolated unsaved provider with a new identity and date", () => {
   const before = JSON.stringify(provider);
   const copy = copyCustomProvider(provider, "（副本）");
   const second = copyCustomProvider(provider, "（副本）");
@@ -275,4 +278,41 @@ test("copy creates an isolated unsaved provider with a new identity and date", a
   copy.models[0].input = 999;
   assert.equal(JSON.stringify(provider), before);
   assert.deepEqual(parseCustomProviders(exportCustomProviders([second])), [second]);
+});
+
+test("fork overrides survive global changes and reset, while the original tracks global", () => {
+  const fork = { ...copyCustomProvider(provider, "80"), cachePercent: 80, budgetUsd: 100 };
+  const cold = { ...copyCustomProvider(provider, "0"), cachePercent: 0 };
+  const merged = mergeCustomProviders(site, [provider, fork, cold]);
+  for (const rate of [null, 0.5, 0.8735]) {
+    const { points } = applyCacheRate(merged, rate).data;
+    for (const p of [provider, fork, cold]) {
+      const point = points.find((x) => x.id === `custom::${p.id}::my-model`)!;
+      assert.equal(point.real_usd_per_mtok,
+        realPriceUsd(provider.models[0], conventions, relayRate(p, 0.005) ?? rate));
+      assert.equal(point.monthly_tokens, null);
+      assert.equal(point.budgetUsd, p === fork ? 100 : undefined);
+    }
+  }
+});
+
+test("input and total shares, budget and validation survive JSON round trips", () => {
+  const input = { ...provider, cacheBasis: "input" as const, cachePercent: 100, budgetUsd: 100 };
+  assert.deepEqual(parseCustomProviders(exportCustomProviders([input])), [input]);
+  assert.equal(relayRate(input, 0.005), 0.995);
+  assert.equal(relayRate({ ...input, cachePercent: 80 }, 0.005), 0.796);
+  assert.equal(relayRate({ cachePercent: 99.5 }, 0.005), 0.995);
+  for (const invalid of [{ cachePercent: 100 }, { cachePercent: -1 }, { cachePercent: "80" },
+    { cacheBasis: "other" }, { budgetUsd: 0 }, { budgetUsd: -1 }])
+    assert.throws(() => parseCustomProviders(JSON.stringify([{ ...provider, ...invalid }])));
+  const usd = { ...provider.models[1], input: 1, output: 5, cached: 0.1 };
+  assert.equal(realPriceUsd(usd, conventions, 0.8), 0.3);
+  assert.equal(estimateTokens(100, 0.3), 333333333);
+  assert.equal(realPriceUsd(usd, conventions, 0.97), 0.147);
+});
+
+test("global cache percentages keep two decimal places across shared links", () => {
+  for (const cacheRate of [0, 0.8735, 0.995])
+    assert.equal(restore(serialize({ ...defaultState(), cacheRate }), site).state.cacheRate, cacheRate);
+  assert.equal(restore("#cache=99.51", site).state.cacheRate, null);
 });

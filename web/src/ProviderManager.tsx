@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import {
   ArrowLeft,
   Copy,
+  GitFork,
   DownloadSimple,
   PencilSimple,
   Plus,
@@ -12,6 +13,10 @@ import type { Lang, SiteData } from "./types";
 import { price } from "./domain";
 import {
   copyCustomProvider,
+  estimateTokens,
+  relayRate,
+  validScenario,
+  type Scenario,
   newProviderId,
   exportCustomProviders,
   parseCustomProviders,
@@ -43,6 +48,9 @@ interface DraftModel {
 interface Draft {
   /** Copies are discarded on close, unlike ordinary recoverable edits. */
   isCopy?: boolean;
+  percent?: string;
+  basis?: "input" | "total";
+  budget?: string;
   id: string;
   name: string;
   url: string;
@@ -60,7 +68,13 @@ const blankModel = (): DraftModel => ({
 });
 
 const toDraft = (p: CustomProvider): Draft => ({
-  ...p,
+  id: p.id,
+  name: p.name,
+  url: p.url,
+  createdAt: p.createdAt,
+  percent: p.cachePercent?.toString(),
+  basis: p.cacheBasis,
+  budget: p.budgetUsd?.toString(),
   models: p.models.map((m) => ({
     model: m.model,
     displayName: m.displayName,
@@ -101,6 +115,9 @@ function loadDraft(): Draft | null {
     const draft = d as Draft;
     return {
       id: draft.id,
+      percent: typeof draft.percent === "string" ? draft.percent : "",
+      basis: draft.basis === "input" ? "input" : "total",
+      budget: typeof draft.budget === "string" ? draft.budget : "",
       name: typeof draft.name === "string" ? draft.name : "",
       url: typeof draft.url === "string" ? draft.url : "",
       createdAt:
@@ -124,11 +141,13 @@ function loadDraft(): Draft | null {
 export default function CustomProvidersPanel({
   data,
   providers,
+  globalRate,
   onChange,
   lang,
 }: {
   data: SiteData;
   providers: CustomProvider[];
+  globalRate: number | null;
   /** Persists the list; returns false when browser storage rejected it. */
   onChange: (providers: CustomProvider[]) => boolean;
   lang: Lang;
@@ -212,6 +231,27 @@ export default function CustomProvidersPanel({
     }
   };
 
+  const scenario: Scenario = {
+    cachePercent: draft?.percent?.trim() ? Number(draft.percent) : undefined,
+    cacheBasis: draft?.basis ?? "total",
+    budgetUsd: draft?.budget?.trim() ? Number(draft.budget) : undefined,
+  };
+  const output = data.conventions.standardTokenMix.output;
+  const quote = (model: CustomProvider["models"][number], settings: Scenario) => {
+    if (!validScenario(settings) || !(model.input > 0 && model.output > 0 && (model.cached ?? 0) >= 0))
+      return null;
+    const unit = realPriceUsd(model, data.conventions, relayRate(settings, output) ?? globalRate);
+    if (!Number.isFinite(unit) || unit <= 0) return null;
+    return (
+      <>
+        <strong>{price(unit)}</strong> <small>/ MTok</small>
+        {settings.budgetUsd !== undefined && (
+          <small> ${settings.budgetUsd} ≈ {estimateTokens(settings.budgetUsd, unit).toLocaleString()} tokens</small>
+        )}
+      </>
+    );
+  };
+
   const submitDraft = () => {
     if (!draft) return;
     const name = draft.name.trim();
@@ -268,7 +308,12 @@ export default function CustomProvidersPanel({
         return;
       }
     }
+    if (!validScenario(scenario)) {
+      setError(t("Check the cache percentage and positive USD budget.", "请检查缓存命中率范围，美元预算需大于零。"));
+      return;
+    }
     const provider: CustomProvider = {
+      ...scenario,
       id: draft.id,
       name,
       url: draft.url.trim(),
@@ -313,8 +358,8 @@ export default function CustomProvidersPanel({
       <div className="providers-form">
         <p className="panel-description">
           {t(
-            "Prices are per million tokens (MTok) in the provider's own listing. The site weights cached/input/output by the standard workload and converts CNY at the project's exchange rate, exactly like the official API points. An unfinished edit is kept as a draft until you save or go back. Unsaved copies are discarded on close.",
-            "价格按供应商标价填写（每百万 token）。站点会用与官方 API 点相同的口径折算：缓存读/输入/输出按标准负载加权，人民币按项目汇率换算。未保存的编辑会保留为草稿，直到保存或返回；未保存的副本在关闭时丢弃。",
+            "Prices are per million tokens (MTok) in the provider's own listing. The site weights cached/input/output by the selected workload and converts CNY at the project's exchange rate, exactly like the official API points. An unfinished edit is kept as a draft until you save or go back. Unsaved copies are discarded on close.",
+            "价格按供应商标价填写（每百万 token）。站点会用与官方 API 点相同的口径折算：缓存读/输入/输出按所选负载加权，人民币按项目汇率换算。未保存的编辑会保留为草稿，直到保存或返回；未保存的副本在关闭时丢弃。",
           )}
         </p>
         <div className="form-fields">
@@ -337,6 +382,44 @@ export default function CustomProvidersPanel({
             />
           </label>
         </div>
+        <h3 className="form-section">{t("Cache & budget", "缓存与预算")}</h3>
+        <div className="form-fields">
+          <label>
+            <span>{t("Cache hit rate (%)", "缓存命中率（%）")} · 0–{draft.basis === "input" ? 100 : 99.5}</span>
+            <input
+              inputMode="decimal"
+              placeholder={t("Blank follows global", "留空跟随全局")}
+              value={draft.percent ?? ""}
+              onChange={(e) => patchDraft({ percent: e.target.value })}
+            />
+          </label>
+          <label>
+            <span>{t("Percentage of", "统计口径")}</span>
+            <GlassSelect
+              value={draft.basis ?? "total"}
+              groups={[{ label: "", options: [
+                { value: "total", label: t("All tokens", "全部 Token") },
+                { value: "input", label: t("Input tokens", "输入 Token") },
+              ] }]}
+              placeholder={t("Percentage of", "统计口径")}
+              ariaLabel={t("Percentage of", "统计口径")}
+              onChange={(v) => patchDraft({ basis: v === "input" ? "input" : "total" })}
+            />
+          </label>
+          <label>
+            <span>{t("Budget (USD, optional)", "预算（美元，可选）")}</span>
+            <input
+              inputMode="decimal"
+              value={draft.budget ?? ""}
+              onChange={(e) => patchDraft({ budget: e.target.value })}
+              placeholder="100"
+            />
+          </label>
+        </div>
+        <p className="panel-description">
+          {t("Each estimate spends the entire budget on one model. Output stays at 0.5%.",
+             "按每个模型单独用完预算估算，输出占比固定为 0.5%。")}
+        </p>
         <h3 className="form-section">
           {t("Models & prices", "模型与价格")}
         </h3>
@@ -402,6 +485,12 @@ export default function CustomProvidersPanel({
                   />
                 </label>
               ))}
+            </div>
+            <div className="model-row-note">
+              {quote({
+                ...m, cached: m.cached.trim() ? Number(m.cached) : null,
+                input: Number(m.input), output: Number(m.output),
+              }, scenario)}
             </div>
             {m.model.trim() && (
               <small className="model-row-note">
@@ -502,6 +591,28 @@ export default function CustomProvidersPanel({
                 <Trash size={15} />
               </button>
             </div>
+            <div className="provider-card-head">
+              <small>
+                {p.cachePercent === undefined
+                  ? t("Follows global", "跟随全局")
+                  : `${p.cachePercent}% · ${p.cacheBasis === "input" ? t("Input", "输入") : t("All tokens", "全部 Token")}`}
+              </small>
+              <button onClick={() => {
+                const copy = toDraft(copyCustomProvider(p, t("(fork)", "（分支）")));
+                const initialName = copy.name;
+                for (let i = 2; providers.some((other) => other.name === copy.name); i++)
+                  copy.name = `${initialName} ${i}`;
+                setDraft({
+                  ...copy, isCopy: true,
+                  percent: copy.percent ?? String(+((globalRate ?? data.conventions.standardTokenMix.cache) * 100).toFixed(2)),
+                  basis: copy.percent === undefined ? "total" : copy.basis,
+                });
+                setError("");
+                setNotice("");
+              }}>
+                <GitFork size={15} />{t("Fork quote", "Fork 报价")}
+              </button>
+            </div>
             <div className="provider-models">
               {p.models.map((m, i) => (
                 <div className="provider-model" key={i}>
@@ -519,8 +630,7 @@ export default function CustomProvidersPanel({
                     ) : (
                       <em className="unscored-tag">{t("price only", "仅价格")}</em>
                     )}
-                    <strong>{price(realPriceUsd(m, data.conventions))}</strong>
-                    <small>/ MTok</small>
+                    {quote(m, p)}
                   </span>
                 </div>
               ))}

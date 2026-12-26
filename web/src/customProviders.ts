@@ -1,3 +1,4 @@
+import { customMixParts } from "./domain";
 import type { Mapping, Point, SiteData } from "./types";
 
 /** One model a custom (relay) provider serves, priced per MTok. */
@@ -12,7 +13,29 @@ export interface CustomModelPrice {
   input: number;
   output: number;
 }
-export interface CustomProvider {
+export interface Scenario {
+  cachePercent?: number;
+  cacheBasis?: "input" | "total";
+  budgetUsd?: number;
+}
+
+export function validScenario(s: Scenario): boolean {
+  const { cachePercent: pct, cacheBasis: basis, budgetUsd } = s;
+  return (basis === undefined || basis === "input" || basis === "total") &&
+    (pct === undefined || (Number.isFinite(pct) && pct >= 0 && pct <= (basis === "input" ? 100 : 99.5))) &&
+    (budgetUsd === undefined || isPrice(budgetUsd));
+}
+
+export function relayRate(s: Scenario, output: number): number | undefined {
+  if (s.cachePercent === undefined) return undefined;
+  return (s.cachePercent / 100) * (s.cacheBasis === "input" ? 1 - output : 1);
+}
+
+export function estimateTokens(usd: number, perMillion: number): number {
+  return Math.floor((usd * 1_000_000) / perMillion);
+}
+
+export interface CustomProvider extends Scenario {
   id: string;
   name: string;
   /** Optional homepage / pricing page, shown as the point's evidence. */
@@ -74,8 +97,14 @@ function validateProviders(raw: unknown): CustomProvider[] {
     if (!name) throw new Error(`Provider #${i + 1} has no name`);
     const models = Array.isArray(entry.models) ? entry.models : [];
     if (!models.length) throw new Error(`${name}: no models`);
+    const { cachePercent, cacheBasis, budgetUsd } = entry;
+    const scenario = { cachePercent, cacheBasis, budgetUsd } as Scenario;
+    if (!validScenario(scenario)) throw new Error(`${name}: invalid cache rate, basis or budget`);
     const slugs = new Set<string>();
     return {
+      ...(cachePercent !== undefined && { cachePercent: scenario.cachePercent }),
+      ...(cacheBasis !== undefined && { cacheBasis: scenario.cacheBasis }),
+      ...(budgetUsd !== undefined && { budgetUsd: scenario.budgetUsd }),
       id:
         typeof entry.id === "string" && entry.id
           ? entry.id
@@ -150,8 +179,10 @@ export function parseCustomProviders(text: string): CustomProvider[] {
 export function realPriceUsd(
   m: CustomModelPrice,
   conventions: SiteData["conventions"],
+  rate?: number | null,
 ): number {
-  const mix = conventions.standardTokenMix;
+  const base = conventions.standardTokenMix;
+  const mix = rate == null ? base : customMixParts(rate, base.output);
   const toUsd = (n: number) =>
     m.currency === "CNY" ? n / conventions.usdPerCny : n;
   const cached = m.cached ?? m.input;
@@ -224,6 +255,8 @@ export function mergeCustomProviders(
         promo_until: null,
         list_blended_usd_per_mtok: null,
         workload: "standard",
+        relayCacheRate: relayRate(provider, data.conventions.standardTokenMix.output),
+        budgetUsd: provider.budgetUsd,
         data_date: provider.createdAt,
         data_date_kind: null,
         data_date_from: null,

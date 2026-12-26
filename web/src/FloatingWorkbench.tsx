@@ -648,7 +648,7 @@ export default memo(function FloatingWorkbench({
         <span className="lg-pill-label">{zh ? "缓存" : "Cache"}</span>
         <span className="lg-pill-val">
           {state.cacheRate !== null
-            ? `${Math.round(state.cacheRate * 100)}%`
+            ? `${+(state.cacheRate * 100).toFixed(2)}%`
             : zh
               ? "默认"
               : "Default"}

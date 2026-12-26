@@ -42,6 +42,7 @@ import type { ChartHandle } from "./Chart";
 import Modal from "./Modal";
 import CustomProvidersPanel from "./ProviderManager";
 import {
+  estimateTokens,
   loadCustomProviders,
   mergeCustomProviders,
   saveCustomProviders,
@@ -1158,7 +1159,7 @@ function Explorer({
                   <div className="chips">
                     {state.cacheRate !== null && (
                       <button onClick={() => patch({ cacheRate: null })}>
-                        {t("Cache hit", "缓存命中率")}: {Math.round(state.cacheRate * 100)}%
+                        {t("Cache hit", "缓存命中率")}: {+(state.cacheRate * 100).toFixed(2)}%
                         <X size={12} />
                       </button>
                     )}
@@ -1487,6 +1488,7 @@ function Explorer({
             <CustomProvidersPanel
               data={data}
               providers={customProviders}
+              globalRate={state.cacheRate}
               onChange={onCustomProvidersChange}
               lang={state.lang}
             />
@@ -1810,7 +1812,7 @@ function Details({
   rows,
   data,
   baseData,
-  cacheRate,
+  cacheRate: globalRate,
   lang,
   pickedSet,
   onTogglePick,
@@ -1839,6 +1841,7 @@ function Details({
       )}
       {points.map((p) => {
         const basePoint = baseById.get(p.id) ?? p;
+        const cacheRate = p.relayCacheRate ?? globalRate;
         const scale = cacheScaleFactor(basePoint, data.conventions, cacheRate);
         const adjustable = isCacheAdjustable(basePoint);
         const inCompare = pickedSet.has(p.id);
@@ -1871,12 +1874,15 @@ function Details({
             <p className={adjustable ? "detail-cache-note is-adjusted" : "detail-cache-note"}>
               {adjustable && scale !== null
                 ? zh
-                  ? `自定义缓存命中率 ${Math.round(cacheRate * 100)}%：单价为默认口径的 ${number(scale, "zh", 2)}×（原 ${priceExact(basePoint.real_usd_per_mtok)}/MTok${basePoint.monthly_yi !== null ? ` · 原月额度 ${allowance(basePoint, "zh")}` : ""}）`
-                  : `Custom ${Math.round(cacheRate * 100)}% cache hit rate: ${number(scale, "en", 2)}× default unit price (adopted ${priceExact(basePoint.real_usd_per_mtok)}/MTok${basePoint.monthly_yi !== null ? ` · adopted ${allowance(basePoint, "en")}` : ""})`
+                  ? `自定义缓存命中率 ${+(cacheRate * 100).toFixed(4)}%：单价为默认口径的 ${number(scale, "zh", 2)}×（原 ${priceExact(basePoint.real_usd_per_mtok)}/MTok${basePoint.monthly_yi !== null ? ` · 原月额度 ${allowance(basePoint, "zh")}` : ""}）`
+                  : `Custom ${+(cacheRate * 100).toFixed(4)}% cache hit rate: ${number(scale, "en", 2)}× default unit price (adopted ${priceExact(basePoint.real_usd_per_mtok)}/MTok${basePoint.monthly_yi !== null ? ` · adopted ${allowance(basePoint, "en")}` : ""})`
                 : zh
                   ? "此项为未折算 raw 口径、不计额度或缺少三段标价，未随自定义缓存命中率重算。"
                   : "Unchanged by custom cache hit rate (raw measured, unmetered, or missing 3-tier list prices)."}
             </p>
+          )}
+          {p.budgetUsd !== undefined && (
+            <p>{t("Estimated tokens", "预计可用 Token")} · ${p.budgetUsd} ≈ {estimateTokens(p.budgetUsd, p.real_usd_per_mtok).toLocaleString()}</p>
           )}
           <div className="detail-metrics">
             <div>
@@ -1900,8 +1906,8 @@ function Details({
             {p.billing === "metered" ? (
               cacheRate !== null && adjustable ? (
                 t(
-                  `Metered API · public token prices re-weighted at ${Math.round(cacheRate * 100)}% cache reads.`,
-                  `按量 API · 三段公开标价按自定义 ${Math.round(cacheRate * 100)}% 缓存命中率重算。`,
+                  `Metered API · public token prices re-weighted at ${+(cacheRate * 100).toFixed(4)}% cache reads.`,
+                  `按量 API · 三段公开标价按自定义 ${+(cacheRate * 100).toFixed(4)}% 缓存命中率重算。`,
                 )
               ) : p.workload === "anthropic" ? (
                 t(

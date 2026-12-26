@@ -60,9 +60,9 @@ export default memo(function CacheRateSlider({
   };
 
   const custom = draft !== null;
-  const pct = custom ? Math.round(draft * 100) : stdPct;
+  const pct = custom ? +(draft * 100).toFixed(2) : stdPct;
   const mix = customMixParts(custom ? draft : conventions.standardTokenMix.cache);
-  const formatPct = (n: number) => `${+(n * 100).toFixed(1)}%`;
+  const formatPct = (n: number) => `${+(n * 100).toFixed(2)}%`;
 
   const helpText = zh
     ? "拖动滑条模拟不同缓存命中率下的真实单价与月额度（输出占比固定 0.5%，余量归未命中输入；Anthropic 模型按 5 分钟缓存写价 1.25× 计）。仅重算带三段公开标价且按负载折算的数据点，缺标价、未折算 raw 与不计额度项保持原采用值。"
@@ -98,15 +98,36 @@ export default memo(function CacheRateSlider({
         </div>
       </div>
 
+      <label>
+        {zh ? "缓存读占全部 Token (%) " : "Cache reads / all tokens (%) "}
+        <input
+          key={custom ? pct : "default"}
+          type="number"
+          inputMode="decimal"
+          min={0}
+          max={99.5}
+          step={0.01}
+          defaultValue={custom ? pct : ""}
+          placeholder={String(stdPct)}
+          style={{ width: "6em" }}
+          onKeyDown={(e) => {
+            if (e.key === "Enter") e.currentTarget.blur();
+          }}
+          onBlur={({ currentTarget: input }) => {
+            if (!input.validity.valid) input.value = custom ? String(pct) : "";
+            else commit(input.value === "" ? null : input.valueAsNumber / 100, true);
+          }}
+        />
+      </label>
       <div className="wb-slider-row">
         <input
           type="range"
           className="cache-range"
           min={0}
-          max={99}
-          step={1}
+          max={99.5}
+          step={0.01}
           value={pct}
-          style={{ "--pct": `${(pct / 99) * 100}%` } as React.CSSProperties}
+          style={{ "--pct": `${(pct / 99.5) * 100}%` } as React.CSSProperties}
           aria-label={zh ? "自定义缓存命中率（百分比）" : "Custom cache hit rate percentage"}
           onChange={(e) => commit(Number(e.target.value) / 100)}
         />
@@ -123,7 +144,7 @@ export default memo(function CacheRateSlider({
           const active =
             preset.value === null
               ? draft === null
-              : draft !== null && Math.abs(draft - preset.value) < 0.0005;
+              : draft !== null && Math.abs(draft - preset.value) < 0.00005;
           return (
             <button
               key={preset.labelEn}
